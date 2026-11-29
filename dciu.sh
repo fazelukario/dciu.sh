@@ -561,6 +561,7 @@ _http_status() {
 # remove this run's temp files and release its lock
 _cleanup() {
   if [ -n "$HTTP_HEADER" ]; then rm -f "$HTTP_HEADER"; fi
+  if [ -n "$CMD_STDERR" ]; then rm -f "$CMD_STDERR"; fi
   _unlock
 }
 
@@ -1088,9 +1089,10 @@ _get_ghcr_digest() {
 }
 
 # options...: _gmd_out = the output of `docker manifest inspect options... $_gmd_img` within HTTP_TIMEOUT (empty when
-# it failed); 1 with check_error when it did not finish in time (the shell's "Terminated"/"Killed" stays out)
+# it failed; its error text in CMD_STDERR); 1 with check_error when it did not finish in time (the shell's
+# "Terminated"/"Killed" stays out of the console)
 _gmd_manifest() {
-  _gmd_out="$( { _with_timeout "$_gmd_max_time" docker manifest inspect "$@" "$_gmd_img"; } 2> /dev/null)"
+  _gmd_out="$( { _with_timeout "$_gmd_max_time" docker manifest inspect "$@" "$_gmd_img"; } 2> "${CMD_STDERR:-/dev/null}")"
   case "$?" in
     0) ;;
     124 | 137 | 143)
@@ -1189,6 +1191,14 @@ _get_manifest_digest() {
   if [ "${#remote_digest}" != 64 ]; then
     remote_digest=""
     check_error="docker manifest inspect failed"
+    # docker's own reason: the last line of its error text that isn't blank
+    if [ -n "$CMD_STDERR" ] && [ -s "$CMD_STDERR" ]; then
+      _gmd_err="$(tr -d '\r' < "$CMD_STDERR" | awk 'NF { l = $0 }
+        END { sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); print l }')"
+      if [ -n "$_gmd_err" ]; then
+        check_error="$check_error: $_gmd_err"
+      fi
+    fi
     return 1
   fi
 }
@@ -1808,7 +1818,9 @@ main() {
   # One temp file per run for the response headers of _post/_get, never one inherited from the environment.
   # The traps are set before it is created, so the EXIT trap deletes it however the run ends.
   # Without it registry lookups and notifications fail, but every container is still processed.
+  # Another one for the error text of docker manifest inspect (without it a failed lookup's reason has no detail).
   HTTP_HEADER=""
+  CMD_STDERR=""
   trap '_cleanup' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -1816,6 +1828,8 @@ main() {
   trap 'exit 141' PIPE
   trap 'exit 143' TERM
   _inithttp
+  CMD_STDERR="$(_mktemp)" || CMD_STDERR=""
+  _debug2 "CMD_STDERR" "$CMD_STDERR"
 
   # one run at a time (LOCK_FILE not set: the default; set to empty: no lock). Released by the EXIT trap too, and
   # here before every return: a main run inside a command substitution can't count on that subshell's EXIT trap

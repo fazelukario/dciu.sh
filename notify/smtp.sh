@@ -130,7 +130,7 @@ smtp_send() {
   esac
   _debug "SMTP_TIMEOUT" "$SMTP_TIMEOUT"
 
-  SMTP_X_MAILER="$(_clean_email_header "$PROJECT_NAME $VER --notify-hook smtp ($SMTP_BIN)")"
+  SMTP_X_MAILER="$(_clean_email_header "$PROJECT_NAME $VER smtp notify module ($SMTP_BIN)")"
 
   # Careful: this may include SMTP_PASSWORD in plaintext!
   if [ "${DEBUG:-$DEBUG_LEVEL_NONE}" -ge "$DEBUG_LEVEL_2" ]; then
@@ -172,8 +172,13 @@ EOF
     # (regex character ranges like [a-z] can be locale-dependent; enumerate ASCII chars to avoid that)
     _ascii='] $`"'"[!#%&'()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ~^_abcdefghijklmnopqrstuvwxyz{|}~-"
     if printf "%s\n" "$_text" | grep -q -E "^.*[^$_ascii]"; then
-      # At least one non-ASCII char; convert entire thing to encoded word
-      printf "%s" "=?UTF-8?B?$(printf "%s" "$_text" | _base64)?="
+      # At least one non-ASCII char; convert entire thing to encoded word (as it is without a base64 encoder, like
+      # the body's 8bit fallback)
+      if _exists base64 || _exists openssl; then
+        printf "%s" "=?UTF-8?B?$(printf "%s" "$_text" | _base64)?="
+      else
+        printf "%s" "$_text"
+      fi
     else
       # Just printable ASCII, no conversion needed
       printf "%s" "$_text"
@@ -194,18 +199,34 @@ EOF
 
   # Output an RFC-822 / RFC-5322 email message using SMTP_* variables.
   # (This assumes variables have already been cleaned for use in email headers.)
+  # The body goes as 7bit when it is ASCII in lines of up to 998 octets, else as base64 of its lines with CRLF: 8bit
+  # would need a server with 8BITMIME, and SMTP limits a line to 998 octets. 8bit only without a base64 encoder.
   # shellcheck disable=SC2317,SC2329
   _smtp_raw_message() {
+    _smtp_cte="7bit"
+    if [ -n "$(printf "%s" "$SMTP_CONTENT" | LC_ALL=C tr -d '\001-\177')" ] ||
+      printf "%s\n" "$SMTP_CONTENT" | LC_ALL=C awk 'length($0) > 998 { long = 1 } END { exit !long }'; then
+      if _exists base64 || _exists openssl; then
+        _smtp_cte="base64"
+      else
+        _smtp_cte="8bit"
+      fi
+    fi
     printf "%s\n" "From: $SMTP_FROM"
     printf "%s\n" "To: $SMTP_TO"
     printf "%s\n" "Subject: $(_mime_encoded_word "$SMTP_SUBJECT")"
     printf "%s\n" "Date: $(_rfc2822_date)"
     printf "%s\n" "MIME-Version: 1.0"
     printf "%s\n" "Content-Type: text/plain; charset=utf-8"
-    printf "%s\n" "Content-Transfer-Encoding: 8bit"
+    printf "%s\n" "Content-Transfer-Encoding: $_smtp_cte"
     printf "%s\n" "X-Mailer: $SMTP_X_MAILER"
     printf "\n"
-    printf "%s\n" "$SMTP_CONTENT"
+    if [ "$_smtp_cte" = "base64" ]; then
+      # one line from the encoder, then lines of 76 characters (BSD/macOS base64 doesn't wrap, openssl wraps at 64)
+      printf "%s\n" "$SMTP_CONTENT" | awk '{ printf "%s\r\n", $0 }' | _base64 | fold -w 76
+    else
+      printf "%s\n" "$SMTP_CONTENT"
+    fi
   }
 
   # Send the message via curl using SMTP_* variables
@@ -296,7 +317,9 @@ EOF
 
     # language=Python
     "$SMTP_BIN" << PYTHON
-# This code is meant to work with either Python 2.7.x or Python 3.4+.
+# -*- coding: utf-8 -*-
+# This code is meant to work with either Python 2.7.x or Python 3.4+. The coding line: Python 2 refuses a program
+# with non-ASCII text (a message, a host name) without it.
 try:
     try:
         from email.message import EmailMessage
@@ -305,6 +328,8 @@ try:
         # Python 2 (or < 3.3)
         from email.mime.text import MIMEText as EmailMessage
         email_policy_default = None
+    from email.mime.text import MIMEText
+    from email.header import Header
     from email.utils import formatdate as rfc2822_date
     from smtplib import SMTP, SMTP_SSL, SMTPException
     from socket import error as SocketError
@@ -331,10 +356,11 @@ content="""$_py_content"""
 try:
     msg = EmailMessage(policy=email_policy_default)
     msg.set_content(content)
+    msg["Subject"] = subject
 except (AttributeError, TypeError):
-    # Python 2 MIMEText
-    msg = EmailMessage(content)
-msg["Subject"] = subject
+    # Python 2 MIMEText: the text is UTF-8 (base64 in the mail), the subject an encoded word when it isn't ASCII
+    msg = MIMEText(content, "plain", "utf-8")
+    msg["Subject"] = Header(subject, "utf-8")
 msg["From"] = from_email
 msg["To"] = to_emails
 msg["Date"] = rfc2822_date(localtime=True)

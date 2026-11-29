@@ -66,14 +66,25 @@ discord_send() {
 
   _debug "button_url" "$button_url"
 
-  # a link button to the image's page, named after its registry; none when there is no page to link to
+  # a link button to the image's page, named after the site it opens (the link's host and port, without a login and
+  # a leading www.); none when there is no page to link to
   button_row=""
   if [ -n "$button_url" ]; then
-    if [ "$IMAGE_REGISTRY" = "hub.docker.com" ]; then
+    button_site="${IMAGE_REGISTRY_URL#*://}"
+    button_site="${button_site%%/*}"
+    button_site="${button_site%%[?#]*}"
+    button_site="${button_site##*@}"
+    button_site="${button_site#[Ww][Ww][Ww].}"
+    if [ "$button_site" = "hub.docker.com" ]; then
       button_label="View on Docker Hub 🐳"
     else
-      button_label="View on $(_escape_json "$IMAGE_REGISTRY")"
+      button_label="View on $button_site"
     fi
+    # Discord refuses the whole message for a button label over 80 characters (the Image line names the image anyway)
+    if [ "${#button_label}" -gt 80 ]; then
+      button_label="View image"
+    fi
+    button_label=$(_escape_json "$button_label")
     button_row=$(
       cat << EOF
         {
@@ -91,6 +102,37 @@ EOF
     )
   fi
 
+  # Send to Discord webhook with components V2 enabled (the URL may have a query already, e.g. ?thread_id=...)
+  case "$DISCORD_WEBHOOK_URL" in
+    *\?*) sep='&' ;;
+    *) sep='?' ;;
+  esac
+  webhook_url="$DISCORD_WEBHOOK_URL${sep}wait=true&with_components=true"
+  _secure_debug "webhook_url" "$webhook_url"
+
+  _discord_post "$button_row" || return 1
+  # Discord refuses the whole message for a button link it doesn't accept (e.g. a host without a dot; its answer only
+  # names the components): once more without the button, and that answer decides
+  if [ "$status_code" = 400 ] && [ -n "$button_row" ]; then
+    case "$response" in
+      *components*)
+        _info "Discord refused the message (HTTP 400), sending it once more without its button (link $IMAGE_REGISTRY_URL)"
+        _discord_post "" || return 1
+        ;;
+    esac
+  fi
+
+  case "$status_code" in
+    2[0-9][0-9]) return 0 ;;
+  esac
+  _err "Failed to send Discord notification, HTTP status: $status_code"
+  [ -z "$response" ] || _err "$response"
+  return 1
+}
+
+# button_row: send the message (with that button row before the footer, or none) to webhook_url; sets status_code and
+# response (the webhook token hidden). 1 when the request could not be sent
+_discord_post() {
   # Build payload with Container and Components V2
   payload=$(
     cat << EOF
@@ -157,7 +199,7 @@ EOF
           "divider": true,
           "spacing": 1
         },
-${button_row}
+${1}
         {
           "type": 10,
           "content": "-# :alarm_clock: $ts | :desktop: Source: $src"
@@ -171,14 +213,6 @@ EOF
 
   _debug2 "payload" "$payload"
 
-  # Send to Discord webhook with components V2 enabled (the URL may have a query already, e.g. ?thread_id=...)
-  case "$DISCORD_WEBHOOK_URL" in
-    *\?*) sep='&' ;;
-    *) sep='?' ;;
-  esac
-  webhook_url="$DISCORD_WEBHOOK_URL${sep}wait=true&with_components=true"
-  _secure_debug "webhook_url" "$webhook_url"
-
   if ! response="$(_post "$payload" "$webhook_url" "" "POST" "application/json")"; then
     _err "Failed to send Discord notification"
     return 1
@@ -189,11 +223,4 @@ EOF
   response="$(_hide_secret "$response" "${webhook_token%%\?*}")"
   _debug "status_code" "$status_code"
   _debug2 "response" "$response"
-
-  case "$status_code" in
-    2[0-9][0-9]) return 0 ;;
-  esac
-  _err "Failed to send Discord notification, HTTP status: $status_code"
-  [ -z "$response" ] || _err "$response"
-  return 1
 }

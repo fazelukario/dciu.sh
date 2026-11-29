@@ -1,19 +1,10 @@
 #!/usr/bin/env sh
 
 # dciu.sh - Docker Container Image Updater (dciu)
+# https://github.com/fazelukario/dciu.sh
+# License: GNU General Public License v3.0, see LICENSE.md. Usage and configuration: README.md
 
-# TODO:
-# - Add README.md with usage instructions, examples and configuration
-# - Add LICENSE file and repository information
-# - Add support for private repositories in Docker Hub
-# - Add support for custom and private registries (e.g. GLCR, ACR, ECR, etc.)
-# - Add support for recreating containers (created in portainer?) with Portainer webhooks and/or API
-# - Add support for updating images after certain time passed after image release (e.g. 1 day, 1 week, etc.)
-# - (Probably in very far future) Add support for Docker Swarm and Kubernetes (k8s) (currently only Docker Compose is supported)
-# - (Probably in far future) Add syslog support (SYS_LOG with syslog levels, like acme.sh)
-# - (Probably in future) Add colored output (like acme.sh's __red/__green)
-
-VER=2.5.1
+VER=2.6.0
 
 PROJECT_NAME="dciu.sh"
 
@@ -195,11 +186,16 @@ __log_level_clamp() {
   printf '%s' "$__llc_value"
 }
 
-# DEBUG and LOG_LEVEL must be non-negative integers; anything else is reported and treated as 0
+# DEBUG and LOG_LEVEL must be non-negative integers; anything else is reported and treated as 0, and
+# _log_levels_invalid=1 then (the run ends with exit code 1, like for any other invalid setting)
 _init_log_levels() {
+  _log_levels_invalid=0
   case "$DEBUG" in
     '' | *[!0-9]*)
-      [ -z "$DEBUG" ] || _err "Invalid DEBUG='$DEBUG' (must be a number 0-3), using 0"
+      if [ -n "$DEBUG" ]; then
+        _err "Invalid DEBUG='$DEBUG' (must be a number 0-3), using 0"
+        _log_levels_invalid=1
+      fi
       DEBUG="$DEBUG_LEVEL_NONE"
       ;;
   esac
@@ -207,6 +203,7 @@ _init_log_levels() {
   case "$LOG_LEVEL" in
     *[!0-9]*)
       _err "Invalid LOG_LEVEL='$LOG_LEVEL' (must be a number 0-3), using 0"
+      _log_levels_invalid=1
       LOG_LEVEL=0
       ;;
   esac
@@ -219,7 +216,8 @@ _init_log_levels() {
 # type value: check the value of a setting, any case, surrounding spaces and line breaks ignored (no forks).
 # 0: valid, the canonical value in _sv; 1: invalid, _sv is the trimmed value and _sv_must lists the accepted ones;
 # 2: empty. Types: bool (1 yes true -> true, 0 no false -> false), mode (autoupdate monitor none), recreate
-# (service stack), seconds (0-86400, leading zeros dropped)
+# (service stack), seconds (0-86400, leading zeros dropped), url (an http:// or https:// URL without whitespace, kept
+# as written; none -> none)
 _setting_value() {
   _sv="$2"
   _sv="${_sv#"${_sv%%[![:space:]]*}"}"
@@ -269,6 +267,15 @@ _setting_value() {
         ??????*) return 1 ;;
       esac
       [ "$_sv" -le 86400 ] || return 1
+      ;;
+    url)
+      _sv_must="an http(s) URL or none"
+      case "$_sv" in
+        [Nn][Oo][Nn][Ee]) _sv=none ;;
+        *[[:space:]]*) return 1 ;;
+        [Hh][Tt][Tt][Pp]://?* | [Hh][Tt][Tt][Pp][Ss]://?*) ;;
+        *) return 1 ;;
+      esac
       ;;
     *)
       _sv_must="(unknown type $1)"
@@ -346,6 +353,48 @@ _container_setting() {
   eval "_sv=\$DEFAULT_$2"
 }
 
+_show_help() {
+  cat << EOF
+dciu.sh $VER - Docker Container Image Updater
+$PROJECT
+
+Usage: dciu.sh [-h | --help | -v | --version]
+
+Without an option, dciu.sh checks every container for a newer image of its tag and, as the container's mode says,
+updates it (autoupdate), only reports it (monitor) or leaves it alone (none). The settings are read from dciu.conf
+next to dciu.sh (start from dciu.conf.example); README.md explains them.
+
+Options:
+  -h, --help     show this help and exit
+  -v, --version  show the version and exit
+EOF
+}
+
+_show_version() {
+  printf '%s\n' "dciu.sh $VER" "$PROJECT"
+}
+
+# The command line, read before the config is loaded (help and version work without a dciu.conf): no arguments = a
+# run. Anything else than one of the options is an error and nothing runs, so a typo can't start an update run.
+if [ "$#" -gt 0 ]; then
+  _cli_arg="$1"
+  case "$1" in
+    -h | --help | -v | --version)
+      if [ "$#" -eq 1 ]; then
+        case "$1" in
+          -h | --help) _show_help ;;
+          *) _show_version ;;
+        esac
+        exit 0
+      fi
+      # an option followed by anything: the first argument too many
+      _cli_arg="$2"
+      ;;
+  esac
+  _err "Unknown option '$_cli_arg'. Usage: dciu.sh [-h | --help | -v | --version]"
+  exit 1
+fi
+
 # Load configuration
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 CONFIG_FILE="$SCRIPT_DIR/dciu.conf"
@@ -364,6 +413,7 @@ fi
 : "${LABEL_PRIVATE_REPO=dciu.private-repo}" "${LABEL_COMPOSE_RECREATE=dciu.compose-recreate}"
 : "${LABEL_COMPOSE_BUILD=dciu.compose-build}" "${LABEL_SKIP_IDENTICAL_IMAGES=dciu.skip-identical-images}"
 : "${LABEL_SKIP_LOCAL_IMAGES=dciu.skip-local-images}" "${LABEL_HTTP_TIMEOUT=dciu.http-timeout}"
+: "${LABEL_IMAGE_URL=dciu.image-url}"
 
 # the host's full name, else its short name (hostname -f fails on a host without a domain), else the kernel's node name
 if [ -z "$NOTIFY_SOURCE" ]; then NOTIFY_SOURCE="$(hostname -f 2> /dev/null)"; fi
@@ -550,6 +600,7 @@ _http_status() {
 # remove this run's temp files and release its lock
 _cleanup() {
   if [ -n "$HTTP_HEADER" ]; then rm -f "$HTTP_HEADER"; fi
+  if [ -n "$CMD_STDERR" ]; then rm -f "$CMD_STDERR"; fi
   _unlock
 }
 
@@ -724,9 +775,10 @@ notify_event() {
 # image is on Docker Hub, where docker.io, index.docker.io and registry-1.docker.io lead too (a single name gets
 # library/). Sets IMAGE_REGISTRY (hub.docker.com for Docker Hub), IMAGE_REGISTRY_API, IMAGE_PATH_FULL (path with
 # tag), IMAGE_PATH, IMAGE_NAMESPACE (first path component), IMAGE_REPOSITORY (second), IMAGE_TAG (latest when none)
-# and IMAGE_REGISTRY_URL, the image's page for the notification button: empty when the registry host has no dot
-# (localhost, registry:5000, [::1]): Telegram refuses such a button URL, which fails the whole message. A digest
-# (name@sha256:...) is not part of the tag
+# and IMAGE_REGISTRY_URL, the image's page for the notification button: only for the registries whose page is known
+# (checked 2026-11-29: Docker Hub, ghcr.io, lscr.io, quay.io, mcr.microsoft.com, gcr.io, pkg.dev, cgr.dev,
+# public.ecr.aws, docker.elastic.co, registry.gitlab.com projects), empty for any other registry: a wrong link is
+# worse than none. A digest (name@sha256:...) is not part of the tag
 parse_image() {
   _pi_name="${1%%@*}"
   _pi_first="${_pi_name%%/*}"
@@ -773,26 +825,37 @@ parse_image() {
       ;;
   esac
 
-  # build registry URL for the image
+  # the image's page (a registry with a port or any other name: no page known)
   # shellcheck disable=SC2034
-  if [ "$IMAGE_REGISTRY" = "hub.docker.com" ]; then
-    if [ "$IMAGE_NAMESPACE" = "library" ]; then
-      IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/_/${IMAGE_REPOSITORY}"
-    else
-      IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/r/${IMAGE_PATH}"
-    fi
-  else
-    # the host without its port; an IPv6 address ([...]) has no dot either
-    case "$IMAGE_REGISTRY" in
-      "["*) IMAGE_REGISTRY_URL="" ;;
-      *)
-        case "${IMAGE_REGISTRY%%:*}" in
-          *.*) IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/${IMAGE_PATH}" ;;
-          *) IMAGE_REGISTRY_URL="" ;;
-        esac
-        ;;
-    esac
-  fi
+  case "$IMAGE_REGISTRY" in
+    hub.docker.com)
+      if [ "$IMAGE_NAMESPACE" = "library" ]; then
+        IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/_/${IMAGE_REPOSITORY}"
+      else
+        IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/r/${IMAGE_PATH}"
+      fi
+      ;;
+    # lscr.io images are ghcr.io packages; ghcr.io redirects to the GitHub package page
+    ghcr.io | lscr.io) IMAGE_REGISTRY_URL="https://ghcr.io/${IMAGE_PATH}" ;;
+    quay.io) IMAGE_REGISTRY_URL="https://quay.io/repository/${IMAGE_PATH}" ;;
+    mcr.microsoft.com) IMAGE_REGISTRY_URL="https://mcr.microsoft.com/en-us/artifact/mar/${IMAGE_PATH}" ;;
+    # Google's registries redirect to the Cloud console (gcr.io and its regional hosts only: k8s.gcr.io leads to
+    # registry.k8s.io, which has no image pages), Chainguard's to images.chainguard.dev
+    gcr.io | us.gcr.io | eu.gcr.io | asia.gcr.io | *.pkg.dev | cgr.dev)
+      IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/${IMAGE_PATH}"
+      ;;
+    public.ecr.aws) IMAGE_REGISTRY_URL="https://gallery.ecr.aws/${IMAGE_PATH}" ;;
+    docker.elastic.co) IMAGE_REGISTRY_URL="https://www.docker.elastic.co/r/${IMAGE_PATH}" ;;
+    registry.gitlab.com)
+      # the project's registry page for group/project; a longer path doesn't tell where the project ends
+      case "$IMAGE_PATH" in
+        */*/*) IMAGE_REGISTRY_URL="" ;;
+        */*) IMAGE_REGISTRY_URL="https://gitlab.com/${IMAGE_PATH}/container_registry" ;;
+        *) IMAGE_REGISTRY_URL="" ;;
+      esac
+      ;;
+    *) IMAGE_REGISTRY_URL="" ;;
+  esac
 }
 
 # Detect the image store once per run (IMAGE_STORE): on the containerd image store (Docker Desktop, fresh
@@ -991,7 +1054,6 @@ _get_dockerhub_digest() {
     return 1
   fi
 
-  # consider the possibility of replacing jq with pure grep, awk and etc. in the future
   _gdd_digest="$(printf '%s' "$_gdd_body" | jq -r '.digest // empty' 2> /dev/null)"
   case "$_gdd_digest" in
     *:*) remote_digest="${_gdd_digest#*:}" ;;
@@ -1068,9 +1130,10 @@ _get_ghcr_digest() {
 }
 
 # options...: _gmd_out = the output of `docker manifest inspect options... $_gmd_img` within HTTP_TIMEOUT (empty when
-# it failed); 1 with check_error when it did not finish in time (the shell's "Terminated"/"Killed" stays out)
+# it failed; its error text in CMD_STDERR); 1 with check_error when it did not finish in time (the shell's
+# "Terminated"/"Killed" stays out of the console)
 _gmd_manifest() {
-  _gmd_out="$( { _with_timeout "$_gmd_max_time" docker manifest inspect "$@" "$_gmd_img"; } 2> /dev/null)"
+  _gmd_out="$( { _with_timeout "$_gmd_max_time" docker manifest inspect "$@" "$_gmd_img"; } 2> "${CMD_STDERR:-/dev/null}")"
   case "$?" in
     0) ;;
     124 | 137 | 143)
@@ -1169,6 +1232,14 @@ _get_manifest_digest() {
   if [ "${#remote_digest}" != 64 ]; then
     remote_digest=""
     check_error="docker manifest inspect failed"
+    # docker's own reason: the last line of its error text that isn't blank
+    if [ -n "$CMD_STDERR" ] && [ -s "$CMD_STDERR" ]; then
+      _gmd_err="$(tr -d '\r' < "$CMD_STDERR" | awk 'NF { l = $0 }
+        END { sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); print l }')"
+      if [ -n "$_gmd_err" ]; then
+        check_error="$check_error: $_gmd_err"
+      fi
+    fi
     return 1
   fi
 }
@@ -1240,8 +1311,9 @@ check_update() {
 }
 
 # Read container cid with one docker inspect: sets name, img, image_id, running, the settings (container label,
-# else global config, else default; see _container_setting) and the Swarm/Compose labels. An invalid mode label is
-# left in label_error_mode, the other invalid labels in label_errors (label_error_count of them).
+# else global config, else default; see _container_setting), image_url (the dciu.image-url label: a URL, none or
+# empty) and the Swarm/Compose labels. An invalid mode label is left in label_error_mode, the other invalid labels in
+# label_errors (label_error_count of them).
 # Returns 1 when docker inspect fails, 2 when a value contains a line break (the output has one value per line).
 _read_container() {
   _rc_cid="$1"
@@ -1270,6 +1342,7 @@ _read_container() {
 {{join (split (index .Config.Labels \"$LABEL_SKIP_IDENTICAL_IMAGES\") \"\\n\") \" \"}}
 {{join (split (index .Config.Labels \"$LABEL_SKIP_LOCAL_IMAGES\") \"\\n\") \" \"}}
 {{join (split (index .Config.Labels \"$LABEL_HTTP_TIMEOUT\") \"\\n\") \" \"}}
+{{join (split (index .Config.Labels \"$LABEL_IMAGE_URL\") \"\\n\") \" \"}}
 dciu-inspect-end"
   _rc_out="$(docker container inspect --format "$_rc_format" "$_rc_cid" 2> /dev/null)" || return 1
 
@@ -1297,6 +1370,7 @@ dciu-inspect-end"
     IFS= read -r _rc_skip_identical
     IFS= read -r _rc_skip_local
     IFS= read -r _rc_http_timeout
+    IFS= read -r _rc_image_url
     IFS= read -r _rc_end
     # a line break in a value shifts every later line: nothing may follow the end marker
     if IFS= read -r _rc_more; then _rc_end=""; fi
@@ -1335,6 +1409,16 @@ EOF
   skip_local_images="$_sv"
   _rc_setting seconds HTTP_TIMEOUT "$LABEL_HTTP_TIMEOUT" "$_rc_http_timeout"
   http_timeout="$_sv"
+  # the notification button's link: a label only (a link belongs to one container), no global setting or default
+  image_url=""
+  _setting_value url "$_rc_image_url"
+  case "$?" in
+    0) image_url="$_sv" ;;
+    1)
+      label_errors="${label_errors:+$label_errors, }$LABEL_IMAGE_URL='$_sv' (must be $_sv_must)"
+      label_error_count=$((label_error_count + 1))
+      ;;
+  esac
 
   _debug "container" "$name ($_rc_cid)"
   _debug "image" "$img"
@@ -1347,6 +1431,7 @@ EOF
   _debug "skip_identical_images" "$skip_identical_images"
   _debug "skip_local_images" "$skip_local_images"
   _debug "http_timeout" "$http_timeout"
+  _debug "image_url" "$image_url"
 
   # the compose labels only matter (and are only checked) for a Compose container
   if [ -n "$compose_project" ]; then
@@ -1582,8 +1667,14 @@ _update_cmd_script() {
   fi
   _info "Container $name ($img) stopped and removed successfully"
 
-  # Recreate container via user script
-  if ! "$cmd_script" >> "${LOG_FILE:-/dev/null}"; then
+  # Recreate container via user script: its output is appended to LOG_FILE, or goes to the console without one
+  _ucs_ok=true
+  if [ -n "$LOG_FILE" ]; then
+    "$cmd_script" >> "$LOG_FILE" || _ucs_ok=false
+  else
+    "$cmd_script" || _ucs_ok=false
+  fi
+  if [ "$_ucs_ok" != true ]; then
     _update_failed "Cmd script failed: $cmd_script"
     return 1
   fi
@@ -1608,6 +1699,20 @@ _update_cmd_script() {
 _container_exists() {
   _ce_ids="$(docker ps -aq --filter "id=$1" 2> /dev/null)" || return 0
   [ -n "$_ce_ids" ]
+}
+
+# 0 when the container was created from an image ID, not a name: img is sha256:..., or all hex and the start of the
+# container's image_id (else it is a repository name, like 'abcdef'). Such a container has no registry to check
+# and no image page to link to
+_from_image_id() {
+  case "$img" in
+    sha256:*) return 0 ;;
+    '' | *[!0-9a-f]*) return 1 ;;
+  esac
+  case "${image_id#sha256:}" in
+    "$img"*) return 0 ;;
+  esac
+  return 1
 }
 
 # Check container cid for an update and handle it as its mode says.
@@ -1640,6 +1745,16 @@ process_container() {
 
   # before any notification: the notify modules link to IMAGE_REGISTRY_URL (only parameter expansion, no lookups)
   parse_image "$img"
+  if _from_image_id; then
+    IMAGE_REGISTRY_URL=""
+  fi
+  # the dciu.image-url label: a link of its own, or none for no button
+  # shellcheck disable=SC2034 # read by the notify modules
+  case "$image_url" in
+    "") ;;
+    none) IMAGE_REGISTRY_URL="" ;;
+    *) IMAGE_REGISTRY_URL="$image_url" ;;
+  esac
 
   # an invalid mode label: dciu can't tell whether the container may be touched at all
   if [ -n "$label_error_mode" ]; then
@@ -1660,21 +1775,11 @@ process_container() {
       _info "Skipping container $name ($img): the image is pinned to a digest"
       return 0
       ;;
-    sha256:*)
-      _info "Skipping container $name ($img): the container was created from an image ID"
-      return 0
-      ;;
-    '' | *[!0-9a-f]*) ;;
-    *)
-      # all hex: a (short) image ID when it starts the container's image ID, else a repository name
-      case "${image_id#sha256:}" in
-        "$img"*)
-          _info "Skipping container $name ($img): the container was created from an image ID"
-          return 0
-          ;;
-      esac
-      ;;
   esac
+  if _from_image_id; then
+    _info "Skipping container $name ($img): the container was created from an image ID"
+    return 0
+  fi
 
   # the other invalid labels: none of them may silently fall back to a value the label was meant to override
   if [ -n "$label_errors" ]; then
@@ -1755,7 +1860,9 @@ main() {
   # One temp file per run for the response headers of _post/_get, never one inherited from the environment.
   # The traps are set before it is created, so the EXIT trap deletes it however the run ends.
   # Without it registry lookups and notifications fail, but every container is still processed.
+  # Another one for the error text of docker manifest inspect (without it a failed lookup's reason has no detail).
   HTTP_HEADER=""
+  CMD_STDERR=""
   trap '_cleanup' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
@@ -1763,6 +1870,8 @@ main() {
   trap 'exit 141' PIPE
   trap 'exit 143' TERM
   _inithttp
+  CMD_STDERR="$(_mktemp)" || CMD_STDERR=""
+  _debug2 "CMD_STDERR" "$CMD_STDERR"
 
   # one run at a time (LOCK_FILE not set: the default; set to empty: no lock). Released by the EXIT trap too, and
   # here before every return: a main run inside a command substitution can't count on that subshell's EXIT trap
@@ -1785,6 +1894,9 @@ main() {
   # like acme.sh's cron: 1 when a setting was invalid or any container's check or update failed (skips and failed
   # notifications don't count)
   _main_ret="$_settings_invalid"
+  if [ "$_log_levels_invalid" = 1 ]; then
+    _main_ret=1
+  fi
   for cid in $cids; do
     if ! (process_container "$cid"); then
       _main_ret=1

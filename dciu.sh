@@ -1740,6 +1740,7 @@ process_container() {
     IMAGE_REGISTRY_URL=""
   fi
   # the dciu.image-url label: a link of its own, or none for no button
+  # shellcheck disable=SC2034 # read by the notify modules
   case "$image_url" in
     "") ;;
     none) IMAGE_REGISTRY_URL="" ;;

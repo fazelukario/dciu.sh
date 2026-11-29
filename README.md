@@ -295,8 +295,9 @@ gcr.io and its regional hosts, pkg.dev, cgr.dev, public.ecr.aws, docker.elastic.
 image named after its project, `registry.gitlab.com/group/project`). Images on other registries get no button (a
 wrong link would be worse), and neither do containers created from an image ID. The label `dciu.image-url` sets the
 link of a container's button, or removes the button with `none`. Discord refuses a button name over 80 characters:
-such a button is called "View image". Telegram refuses some links (a host without a dot, like `http://nas:8080/...`):
-dciu then sends the message again without the button.
+such a button is called "View image". Discord and Telegram both refuse a link whose host has no dot (like
+`http://nas:8080/...`; a name with a dot or an IP address works): dciu then sends the message again without the
+button.
 
 ### Writing a notify module
 

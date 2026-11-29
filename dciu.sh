@@ -724,9 +724,10 @@ notify_event() {
 # image is on Docker Hub, where docker.io, index.docker.io and registry-1.docker.io lead too (a single name gets
 # library/). Sets IMAGE_REGISTRY (hub.docker.com for Docker Hub), IMAGE_REGISTRY_API, IMAGE_PATH_FULL (path with
 # tag), IMAGE_PATH, IMAGE_NAMESPACE (first path component), IMAGE_REPOSITORY (second), IMAGE_TAG (latest when none)
-# and IMAGE_REGISTRY_URL, the image's page for the notification button: empty when the registry host has no dot
-# (localhost, registry:5000, [::1]): Telegram refuses such a button URL, which fails the whole message. A digest
-# (name@sha256:...) is not part of the tag
+# and IMAGE_REGISTRY_URL, the image's page for the notification button: only for the registries whose page is known
+# (checked 2026-11-29: Docker Hub, ghcr.io, lscr.io, quay.io, mcr.microsoft.com, gcr.io, pkg.dev, cgr.dev,
+# public.ecr.aws, docker.elastic.co, registry.gitlab.com projects), empty for any other registry: a wrong link is
+# worse than none. A digest (name@sha256:...) is not part of the tag
 parse_image() {
   _pi_name="${1%%@*}"
   _pi_first="${_pi_name%%/*}"
@@ -773,26 +774,34 @@ parse_image() {
       ;;
   esac
 
-  # build registry URL for the image
+  # the image's page (a registry with a port or any other name: no page known)
   # shellcheck disable=SC2034
-  if [ "$IMAGE_REGISTRY" = "hub.docker.com" ]; then
-    if [ "$IMAGE_NAMESPACE" = "library" ]; then
-      IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/_/${IMAGE_REPOSITORY}"
-    else
-      IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/r/${IMAGE_PATH}"
-    fi
-  else
-    # the host without its port; an IPv6 address ([...]) has no dot either
-    case "$IMAGE_REGISTRY" in
-      "["*) IMAGE_REGISTRY_URL="" ;;
-      *)
-        case "${IMAGE_REGISTRY%%:*}" in
-          *.*) IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/${IMAGE_PATH}" ;;
-          *) IMAGE_REGISTRY_URL="" ;;
-        esac
-        ;;
-    esac
-  fi
+  case "$IMAGE_REGISTRY" in
+    hub.docker.com)
+      if [ "$IMAGE_NAMESPACE" = "library" ]; then
+        IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/_/${IMAGE_REPOSITORY}"
+      else
+        IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/r/${IMAGE_PATH}"
+      fi
+      ;;
+    # lscr.io images are ghcr.io packages; ghcr.io redirects to the GitHub package page
+    ghcr.io | lscr.io) IMAGE_REGISTRY_URL="https://ghcr.io/${IMAGE_PATH}" ;;
+    quay.io) IMAGE_REGISTRY_URL="https://quay.io/repository/${IMAGE_PATH}" ;;
+    mcr.microsoft.com) IMAGE_REGISTRY_URL="https://mcr.microsoft.com/en-us/artifact/mar/${IMAGE_PATH}" ;;
+    # Google's registries redirect to the Cloud console, Chainguard's to images.chainguard.dev
+    gcr.io | *.gcr.io | *.pkg.dev | cgr.dev) IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/${IMAGE_PATH}" ;;
+    public.ecr.aws) IMAGE_REGISTRY_URL="https://gallery.ecr.aws/${IMAGE_PATH}" ;;
+    docker.elastic.co) IMAGE_REGISTRY_URL="https://www.docker.elastic.co/r/${IMAGE_PATH}" ;;
+    registry.gitlab.com)
+      # the project's registry page for group/project; a longer path doesn't tell where the project ends
+      case "$IMAGE_PATH" in
+        */*/*) IMAGE_REGISTRY_URL="" ;;
+        */*) IMAGE_REGISTRY_URL="https://gitlab.com/${IMAGE_PATH}/container_registry" ;;
+        *) IMAGE_REGISTRY_URL="" ;;
+      esac
+      ;;
+    *) IMAGE_REGISTRY_URL="" ;;
+  esac
 }
 
 # Detect the image store once per run (IMAGE_STORE): on the containerd image store (Docker Desktop, fresh
@@ -1610,6 +1619,20 @@ _container_exists() {
   [ -n "$_ce_ids" ]
 }
 
+# 0 when the container was created from an image ID, not a name: img is sha256:..., or all hex and the start of the
+# container's image_id (else it is a repository name, like 'abcdef'). Such a container has no registry to check
+# and no image page to link to
+_from_image_id() {
+  case "$img" in
+    sha256:*) return 0 ;;
+    '' | *[!0-9a-f]*) return 1 ;;
+  esac
+  case "${image_id#sha256:}" in
+    "$img"*) return 0 ;;
+  esac
+  return 1
+}
+
 # Check container cid for an update and handle it as its mode says.
 # Returns 0, or 1 when the container can't be read or its update failed.
 process_container() {
@@ -1640,6 +1663,9 @@ process_container() {
 
   # before any notification: the notify modules link to IMAGE_REGISTRY_URL (only parameter expansion, no lookups)
   parse_image "$img"
+  if _from_image_id; then
+    IMAGE_REGISTRY_URL=""
+  fi
 
   # an invalid mode label: dciu can't tell whether the container may be touched at all
   if [ -n "$label_error_mode" ]; then
@@ -1660,21 +1686,11 @@ process_container() {
       _info "Skipping container $name ($img): the image is pinned to a digest"
       return 0
       ;;
-    sha256:*)
-      _info "Skipping container $name ($img): the container was created from an image ID"
-      return 0
-      ;;
-    '' | *[!0-9a-f]*) ;;
-    *)
-      # all hex: a (short) image ID when it starts the container's image ID, else a repository name
-      case "${image_id#sha256:}" in
-        "$img"*)
-          _info "Skipping container $name ($img): the container was created from an image ID"
-          return 0
-          ;;
-      esac
-      ;;
   esac
+  if _from_image_id; then
+    _info "Skipping container $name ($img): the container was created from an image ID"
+    return 0
+  fi
 
   # the other invalid labels: none of them may silently fall back to a value the label was meant to override
   if [ -n "$label_errors" ]; then

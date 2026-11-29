@@ -66,14 +66,25 @@ discord_send() {
 
   _debug "button_url" "$button_url"
 
-  # a link button to the image's page, named after its registry; none when there is no page to link to
+  # a link button to the image's page, named after the site it opens (the link's host and port, without a login and
+  # a leading www.); none when there is no page to link to
   button_row=""
   if [ -n "$button_url" ]; then
-    if [ "$IMAGE_REGISTRY" = "hub.docker.com" ]; then
+    button_site="${IMAGE_REGISTRY_URL#*://}"
+    button_site="${button_site%%/*}"
+    button_site="${button_site%%[?#]*}"
+    button_site="${button_site##*@}"
+    button_site="${button_site#[Ww][Ww][Ww].}"
+    if [ "$button_site" = "hub.docker.com" ]; then
       button_label="View on Docker Hub 🐳"
     else
-      button_label="View on $(_escape_json "$IMAGE_REGISTRY")"
+      button_label="View on $button_site"
     fi
+    # Discord refuses the whole message for a button label over 80 characters (the Image line names the image anyway)
+    if [ "${#button_label}" -gt 80 ]; then
+      button_label="View image"
+    fi
+    button_label=$(_escape_json "$button_label")
     button_row=$(
       cat << EOF
         {

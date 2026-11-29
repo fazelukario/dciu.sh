@@ -186,11 +186,16 @@ __log_level_clamp() {
   printf '%s' "$__llc_value"
 }
 
-# DEBUG and LOG_LEVEL must be non-negative integers; anything else is reported and treated as 0
+# DEBUG and LOG_LEVEL must be non-negative integers; anything else is reported and treated as 0, and
+# _log_levels_invalid=1 then (the run ends with exit code 1, like for any other invalid setting)
 _init_log_levels() {
+  _log_levels_invalid=0
   case "$DEBUG" in
     '' | *[!0-9]*)
-      [ -z "$DEBUG" ] || _err "Invalid DEBUG='$DEBUG' (must be a number 0-3), using 0"
+      if [ -n "$DEBUG" ]; then
+        _err "Invalid DEBUG='$DEBUG' (must be a number 0-3), using 0"
+        _log_levels_invalid=1
+      fi
       DEBUG="$DEBUG_LEVEL_NONE"
       ;;
   esac
@@ -198,6 +203,7 @@ _init_log_levels() {
   case "$LOG_LEVEL" in
     *[!0-9]*)
       _err "Invalid LOG_LEVEL='$LOG_LEVEL' (must be a number 0-3), using 0"
+      _log_levels_invalid=1
       LOG_LEVEL=0
       ;;
   esac
@@ -833,8 +839,11 @@ parse_image() {
     ghcr.io | lscr.io) IMAGE_REGISTRY_URL="https://ghcr.io/${IMAGE_PATH}" ;;
     quay.io) IMAGE_REGISTRY_URL="https://quay.io/repository/${IMAGE_PATH}" ;;
     mcr.microsoft.com) IMAGE_REGISTRY_URL="https://mcr.microsoft.com/en-us/artifact/mar/${IMAGE_PATH}" ;;
-    # Google's registries redirect to the Cloud console, Chainguard's to images.chainguard.dev
-    gcr.io | *.gcr.io | *.pkg.dev | cgr.dev) IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/${IMAGE_PATH}" ;;
+    # Google's registries redirect to the Cloud console (gcr.io and its regional hosts only: k8s.gcr.io leads to
+    # registry.k8s.io, which has no image pages), Chainguard's to images.chainguard.dev
+    gcr.io | us.gcr.io | eu.gcr.io | asia.gcr.io | *.pkg.dev | cgr.dev)
+      IMAGE_REGISTRY_URL="https://${IMAGE_REGISTRY}/${IMAGE_PATH}"
+      ;;
     public.ecr.aws) IMAGE_REGISTRY_URL="https://gallery.ecr.aws/${IMAGE_PATH}" ;;
     docker.elastic.co) IMAGE_REGISTRY_URL="https://www.docker.elastic.co/r/${IMAGE_PATH}" ;;
     registry.gitlab.com)
@@ -1885,6 +1894,9 @@ main() {
   # like acme.sh's cron: 1 when a setting was invalid or any container's check or update failed (skips and failed
   # notifications don't count)
   _main_ret="$_settings_invalid"
+  if [ "$_log_levels_invalid" = 1 ]; then
+    _main_ret=1
+  fi
   for cid in $cids; do
     if ! (process_container "$cid"); then
       _main_ret=1

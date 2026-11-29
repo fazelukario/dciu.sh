@@ -120,7 +120,8 @@ NOTIFY_EVENT='update_available,updated,update_failed,check_failed'
 # REGISTRY_USER=''
 # REGISTRY_PASSWORD=''
 
-# Log file path ('' = no log file, console only; not set: dciu.sh.log next to dciu.sh)
+# Log file path ('' = no log file: everything goes to the console, a cmd script's output too; not set: dciu.sh.log
+# next to dciu.sh)
 LOG_FILE="$SCRIPT_DIR/dciu.sh.log"
 
 # One run at a time: a run started while another one is going on exits with code 1 and an error naming the lock; a

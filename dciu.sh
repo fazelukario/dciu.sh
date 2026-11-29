@@ -1616,8 +1616,14 @@ _update_cmd_script() {
   fi
   _info "Container $name ($img) stopped and removed successfully"
 
-  # Recreate container via user script
-  if ! "$cmd_script" >> "${LOG_FILE:-/dev/null}"; then
+  # Recreate container via user script: its output is appended to LOG_FILE, or goes to the console without one
+  _ucs_ok=true
+  if [ -n "$LOG_FILE" ]; then
+    "$cmd_script" >> "$LOG_FILE" || _ucs_ok=false
+  else
+    "$cmd_script" || _ucs_ok=false
+  fi
+  if [ "$_ucs_ok" != true ]; then
     _update_failed "Cmd script failed: $cmd_script"
     return 1
   fi

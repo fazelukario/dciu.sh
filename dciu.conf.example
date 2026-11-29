@@ -1,4 +1,5 @@
 # dciu.conf - Configuration for Docker Container Image Updater (dciu)
+# Overview, examples and a table of every setting: README.md
 #
 # Values: settings that are on or off take 'true' or 'false' ('yes'/'no' and '1'/'0' work too), in any case.
 # An invalid value in this file is reported once per run, its default is used and the run ends with exit code 1.
@@ -89,10 +90,10 @@ LABEL_HTTP_TIMEOUT='dciu.http-timeout'
 # Docker Hub private repositories and registries other than Docker Hub and ghcr.io are looked up with
 # 'docker manifest inspect', using the credentials of 'docker login'. A single-platform image is compared exactly; a
 # multi-platform image only when its list was pushed with 'docker manifest push', otherwise it shows an update on every
-# run (support for these registries is a TODO). Registries the Docker daemon treats as insecure (localhost,
-# 127.0.0.0/8 as an IP address, ::1 and its insecure-registries listed by name) are contacted with --insecure; one
-# that is insecure only through a CIDR in insecure-registries, or a name that resolves to 127.x, isn't detected: list
-# it there by name.
+# run (registry API lookups for them are on the TODO list in README.md). Registries the Docker daemon treats as
+# insecure (localhost, 127.0.0.0/8 as an IP address, ::1 and its insecure-registries listed by name) are contacted
+# with --insecure; one that is insecure only through a CIDR in insecure-registries, or a name that resolves to 127.x,
+# isn't detected: list it there by name.
 # ghcr.io private repositories need GITHUB_TOKEN (read:packages scope)
 LABEL_PRIVATE_REPO='dciu.private-repo'
 # Label to set the link of a container's notification button: an http(s) URL, or 'none' for no button. Not set: a
@@ -115,10 +116,6 @@ NOTIFY_EVENT='update_available,updated,update_failed,check_failed'
 
 # GitHub token with read:packages scope for private repositories
 #GITHUB_TOKEN='ghp_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' # Update with actual token
-
-# Optional registry authentication (uncomment if needed) [TODO: implement and test]
-# REGISTRY_USER=''
-# REGISTRY_PASSWORD=''
 
 # Log file path ('' = no log file: everything goes to the console, a cmd script's output too; not set: dciu.sh.log
 # next to dciu.sh)

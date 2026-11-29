@@ -1,17 +1,8 @@
 #!/usr/bin/env sh
 
 # dciu.sh - Docker Container Image Updater (dciu)
-
-# TODO:
-# - Add README.md with usage instructions, examples and configuration
-# - Add LICENSE file and repository information
-# - Add support for private repositories in Docker Hub
-# - Add support for custom and private registries (e.g. GLCR, ACR, ECR, etc.)
-# - Add support for recreating containers (created in portainer?) with Portainer webhooks and/or API
-# - Add support for updating images after certain time passed after image release (e.g. 1 day, 1 week, etc.)
-# - (Probably in very far future) Add support for Docker Swarm and Kubernetes (k8s) (currently only Docker Compose is supported)
-# - (Probably in far future) Add syslog support (SYS_LOG with syslog levels, like acme.sh)
-# - (Probably in future) Add colored output (like acme.sh's __red/__green)
+# https://github.com/fazelukario/dciu.sh
+# License: GNU General Public License v3.0, see LICENSE.md. Usage and configuration: README.md
 
 VER=2.5.1
 
@@ -1054,7 +1045,6 @@ _get_dockerhub_digest() {
     return 1
   fi
 
-  # consider the possibility of replacing jq with pure grep, awk and etc. in the future
   _gdd_digest="$(printf '%s' "$_gdd_body" | jq -r '.digest // empty' 2> /dev/null)"
   case "$_gdd_digest" in
     *:*) remote_digest="${_gdd_digest#*:}" ;;

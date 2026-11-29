@@ -2,7 +2,8 @@
 # Overview, examples and a table of every setting: README.md
 #
 # Values: settings that are on or off take 'true' or 'false' ('yes'/'no' and '1'/'0' work too), in any case.
-# An invalid value in this file is reported once per run, its default is used and the run ends with exit code 1.
+# An invalid value in this file is reported once per run, its default is used and the run ends with exit code 1
+# (the notify modules check their own settings when they send: a failed notification doesn't change the exit code).
 # Most settings can be set per container with a label (LABEL_* below), which overrides this file; an invalid label
 # value fails that container's update check (check_failed) and dciu leaves the container alone. A LABEL_* not set
 # here uses its default name; set to '' that label is not read (the setting then comes from this file).
@@ -64,8 +65,9 @@ SKIP_LOCAL_IMAGES='true'
 # image then shows an update on every run) and every ghcr.io image needs GITHUB_TOKEN.
 PRIVATE_REPO='false'
 
-# Time limit in seconds for each registry lookup and notification request, '0' = no limit (default '30'). Pulls and
-# Docker Compose commands have none: they can take long. Per container: LABEL_HTTP_TIMEOUT below
+# Time limit in seconds for each registry lookup and Discord or Telegram request, '0' = no limit (default '30'); email
+# has SMTP_TIMEOUT. Pulls and Docker Compose commands have none: they can take long. Per container: LABEL_HTTP_TIMEOUT
+# below
 HTTP_TIMEOUT='30'
 
 # Labels for selecting containers
@@ -84,7 +86,7 @@ LABEL_COMPOSE_BUILD='dciu.compose-build'
 LABEL_SKIP_IDENTICAL_IMAGES='dciu.skip-identical-images'
 # Label to override SKIP_LOCAL_IMAGES per container
 LABEL_SKIP_LOCAL_IMAGES='dciu.skip-local-images'
-# Label to override HTTP_TIMEOUT per container (its registry lookups and notifications)
+# Label to override HTTP_TIMEOUT per container (its registry lookups and Discord or Telegram notifications)
 LABEL_HTTP_TIMEOUT='dciu.http-timeout'
 # Label to override PRIVATE_REPO per container (the image is in a private repository)
 # Docker Hub private repositories and registries other than Docker Hub and ghcr.io are looked up with
@@ -97,8 +99,9 @@ LABEL_HTTP_TIMEOUT='dciu.http-timeout'
 # ghcr.io private repositories need GITHUB_TOKEN (read:packages scope)
 LABEL_PRIVATE_REPO='dciu.private-repo'
 # Label to set the link of a container's notification button: an http(s) URL, or 'none' for no button. Not set: a
-# link for the registries with a known web page (Docker Hub, ghcr.io, lscr.io, quay.io, mcr.microsoft.com, gcr.io,
-# pkg.dev, cgr.dev, public.ecr.aws, docker.elastic.co, registry.gitlab.com), no button for any other registry.
+# link for the registries with a known web page (Docker Hub, ghcr.io, lscr.io, quay.io, mcr.microsoft.com, gcr.io and
+# its regional hosts, pkg.dev, cgr.dev, public.ecr.aws, docker.elastic.co,
+# registry.gitlab.com (group/project images)), no button for any other registry.
 # Discord and Telegram refuse a link whose host has no dot (e.g. http://nas:8080/...; a name with a dot or an IP
 # address works): dciu then sends the notification without the button.
 # A label only (a link belongs to one container), no global setting

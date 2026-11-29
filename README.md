@@ -9,8 +9,9 @@ tells you about the update, or leaves the container alone.
 - Three modes per container: `autoupdate`, `monitor` (the default) and `none`.
 - Updates Docker Compose services (`docker compose pull` and `up`) and other containers (through a script of yours
   that creates the container again).
-- Notifications by Discord, Telegram and email, with a button that links to the image's page.
-- Every setting has a global value in `dciu.conf` and most can be set per container with a label.
+- Notifications by Discord, Telegram and email; Discord and Telegram messages have a button that opens the image's
+  page.
+- Most settings can also be set per container with a label, which overrides the global value in `dciu.conf`.
 - Leaves alone what it can't update safely: images pinned to a digest, containers created from an image ID, images
   built on the host, Docker Swarm services, and re-published tags whose image didn't change.
 - Runs with dash, busybox ash, bash or any other POSIX `sh`; one run at a time; an exit code for cron.
@@ -61,7 +62,7 @@ Containers dciu skips, with a line that says why:
   ghcr.io.
 - `curl`: Docker Hub and ghcr.io lookups, Discord and Telegram notifications.
 - `jq`: Docker Hub and ghcr.io lookups.
-- `base64` or `openssl`, `sha256sum`, `realpath`, `mktemp` and the usual `awk`, `sed`, `grep`, `tr`, `date`.
+- `base64` or `openssl`, `sha256sum`, `realpath`, `mktemp` and the usual `awk`, `sed`, `grep`, `tr`, `fold`, `date`.
 - Optional:
   - `timeout` (coreutils or busybox): the `HTTP_TIMEOUT` limit for `docker manifest inspect` (curl requests have
     their own);
@@ -92,17 +93,20 @@ new settings show up in `dciu.conf.example` and all of them have defaults, so an
 ## Quick start
 
 1. Keep `MODE='monitor'` (the default): dciu only reports, it changes nothing.
-2. Run it and read the output: which containers have a newer image, which are skipped and why.
+2. Notifications: `dciu.conf.example` enables Discord and Telegram (`NOTIFY_MODULE='discord,telegram'`). Fill in
+   their settings (see [Notifications](#notifications)), or set `NOTIFY_MODULE=''` until you do: without them every
+   notification ends in an error.
+3. Run it and read the output: which containers have a newer image, which are skipped and why.
 
    ```sh
    cd /opt/dciu.sh && ./dciu.sh
    ```
 
-3. Give the containers you want updated automatically the label `dciu.mode=autoupdate`. Docker can't change the
+4. Give the containers you want updated automatically the label `dciu.mode=autoupdate`. Docker can't change the
    labels of an existing container: add the label where the container is defined (its Compose file, its `docker run`
    command or its `cmds/` script) and create it again. A Compose container also needs `UPDATE_COMPOSE` (or the label
    `dciu.update-compose=true`); any other container needs its script `cmds/<container name>.sh`.
-4. Add a cron job (see [Usage](#usage)).
+5. Add a cron job (see [Usage](#usage)).
 
 ## Usage
 
@@ -114,9 +118,12 @@ Without an option dciu.sh does a run. `-h`/`--help` shows the usage, `-v`/`--ver
 a `dciu.conf`. Any other argument is an error: nothing runs and the exit code is 1.
 
 A cron job, every day at 04:00 (the info lines go to `/dev/null`, errors still reach cron's mail, and everything is
-in the log file; Docker Compose writes its progress to stderr, so an update of a Compose service sends a mail too):
+in the log file; Docker Compose writes its progress to stderr, so an update of a Compose service sends a mail too).
+cron runs jobs with a short `PATH` (often only `/usr/bin:/bin`): set it in the crontab when docker, jq or curl live
+elsewhere, e.g. in `/usr/local/bin`:
 
 ```text
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 0 4 * * * /opt/dciu.sh/dciu.sh > /dev/null
 ```
 
@@ -126,6 +133,7 @@ Exit codes:
 |---|---|
 | `0` | The run finished: every container was checked (and updated) or skipped. Also after `--help` and `--version` |
 | `1` | A container's check or update failed, a container couldn't be read, a setting or label was invalid, `docker ps` failed, another run holds the lock or the lock can't be created, `dciu.conf` is missing, or an unknown option was given |
+| `2` | The shell couldn't read `dciu.conf` (a syntax error, reported by the shell itself; dash and busybox ash end with 2) |
 | `129`-`143` | The run was stopped by a signal: 128 + the signal's number (HUP 129, INT 130, QUIT 131, PIPE 141, TERM 143) |
 
 Skipped containers and failed notifications don't change the exit code.
@@ -148,7 +156,8 @@ Where a container's setting comes from, first match wins:
 
 Values: the on/off settings take `true` or `false` (`yes`/`no` and `1`/`0` work too), in any case; spaces around a
 value are ignored. An invalid value in `dciu.conf` is reported once per run, its default is used and the run ends
-with exit code 1. An invalid label fails that container's check (a `check_failed` notification, exit code 1) and dciu
+with exit code 1 (the notify modules check their own settings when they send: a failed notification doesn't change
+the exit code). An invalid label fails that container's check (a `check_failed` notification, exit code 1) and dciu
 leaves the container alone, because the label was meant to override the global value.
 
 The label names are settings too: `LABEL_MODE` (default `dciu.mode`), `LABEL_UPDATE_STOPPED`, and so on (one
@@ -167,7 +176,7 @@ The label names are settings too: `LABEL_MODE` (default `dciu.mode`), `LABEL_UPD
 | `SKIP_IDENTICAL_IMAGES` | `dciu.skip-identical-images` | `true`, `false` | `true` | Leave the container alone when the pulled image is identical to the running one |
 | `SKIP_LOCAL_IMAGES` | `dciu.skip-local-images` | `true`, `false` | `true` | Skip containers whose image was built or loaded on this host |
 | `PRIVATE_REPO` | `dciu.private-repo` | `true`, `false` | `false` | The image is private: look it up with your credentials (prefer the label) |
-| `HTTP_TIMEOUT` | `dciu.http-timeout` | seconds, `0` = no limit | `30` | Time limit for each registry lookup and notification request (pulls and Compose commands have none) |
+| `HTTP_TIMEOUT` | `dciu.http-timeout` | seconds, `0` = no limit | `30` | Time limit for each registry lookup and Discord or Telegram request (email has `SMTP_TIMEOUT`; pulls and Compose commands have none) |
 | – | `dciu.image-url` | an `http://` or `https://` URL, `none` | the image's page, for known registries | The link of the container's notification button, or `none` for no button (a label only) |
 | `NOTIFY_MODULE` | – | `discord`, `telegram`, `smtp`, comma-separated | not set: no notifications | Where notifications go |
 | `NOTIFY_EVENT` | – | event names, `all` or `none`, comma- or space-separated | not set: no notifications | Which events are sent |
@@ -238,7 +247,8 @@ docker run -d --name app --label dciu.mode=monitor \
   registry.example.com:5000/me/app:latest
 ```
 
-A registry that answers slowly: a longer time limit for this container's lookups and notifications:
+A registry that answers slowly: a longer time limit for this container's registry lookups (and its Discord or
+Telegram notifications):
 
 ```sh
 docker run -d --name slow --label dciu.http-timeout=120 registry.example.com/team/slow:latest
@@ -257,7 +267,8 @@ Events:
 | `check_failed` | The check itself failed: the registry can't be reached, the tag is unknown, a label is invalid, ... |
 
 `NOTIFY_MODULE` lists the modules (comma-separated), `NOTIFY_EVENT` the events (comma- or space-separated, or `all`
-or `none`). Both not set: no notifications. `NOTIFY_SOURCE` is the host named in them (default: the host's name).
+or `none`). If either is empty, nothing is sent. `NOTIFY_SOURCE` is the host named in them (default: the host's
+name).
 A failed notification is logged; it doesn't change the exit code.
 
 Discord:
@@ -289,11 +300,12 @@ Email (sent with Python or curl):
 | `SMTP_TIMEOUT` | seconds for the SMTP operations, `0` = no limit (default 30) |
 | `SMTP_BIN` | the program that sends: default the first of `python3`, `python2.7`, `python`, `pypy3`, `pypy`, `curl` found |
 
-The button: Discord and Telegram messages get a button "View on Docker Hub 🐳" or "View on <site>" that opens the
-image's page. dciu knows the page for Docker Hub, ghcr.io, lscr.io (its ghcr.io page), quay.io, mcr.microsoft.com,
-gcr.io and its regional hosts, pkg.dev, cgr.dev, public.ecr.aws, docker.elastic.co and registry.gitlab.com (for an
-image named after its project, `registry.gitlab.com/group/project`). Images on other registries get no button (a
-wrong link would be worse), and neither do containers created from an image ID. The label `dciu.image-url` sets the
+The button: Discord and Telegram messages get a button that opens the image's page, named "View on Docker Hub 🐳"
+or "View on" and the page's site, e.g. "View on quay.io". dciu knows the page for Docker Hub, ghcr.io, lscr.io
+(its ghcr.io page), quay.io, mcr.microsoft.com, gcr.io and its regional hosts, pkg.dev, cgr.dev, public.ecr.aws,
+docker.elastic.co and registry.gitlab.com (for an image named after its project,
+`registry.gitlab.com/group/project`). Images on other registries get no button (a wrong link would be worse), and
+neither do containers created from an image ID. The label `dciu.image-url` sets the
 link of a container's button, or removes the button with `none`. Discord refuses a button name over 80 characters:
 such a button is called "View image". Discord and Telegram both refuse a link whose host has no dot (like
 `http://nas:8080/...`; a name with a dot or an IP address works): dciu then sends the message again without the

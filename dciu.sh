@@ -219,7 +219,8 @@ _init_log_levels() {
 # type value: check the value of a setting, any case, surrounding spaces and line breaks ignored (no forks).
 # 0: valid, the canonical value in _sv; 1: invalid, _sv is the trimmed value and _sv_must lists the accepted ones;
 # 2: empty. Types: bool (1 yes true -> true, 0 no false -> false), mode (autoupdate monitor none), recreate
-# (service stack), seconds (0-86400, leading zeros dropped)
+# (service stack), seconds (0-86400, leading zeros dropped), url (an http:// or https:// URL without whitespace, kept
+# as written; none -> none)
 _setting_value() {
   _sv="$2"
   _sv="${_sv#"${_sv%%[![:space:]]*}"}"
@@ -269,6 +270,15 @@ _setting_value() {
         ??????*) return 1 ;;
       esac
       [ "$_sv" -le 86400 ] || return 1
+      ;;
+    url)
+      _sv_must="an http(s) URL or none"
+      case "$_sv" in
+        [Nn][Oo][Nn][Ee]) _sv=none ;;
+        *[[:space:]]*) return 1 ;;
+        [Hh][Tt][Tt][Pp]://?* | [Hh][Tt][Tt][Pp][Ss]://?*) ;;
+        *) return 1 ;;
+      esac
       ;;
     *)
       _sv_must="(unknown type $1)"
@@ -364,6 +374,7 @@ fi
 : "${LABEL_PRIVATE_REPO=dciu.private-repo}" "${LABEL_COMPOSE_RECREATE=dciu.compose-recreate}"
 : "${LABEL_COMPOSE_BUILD=dciu.compose-build}" "${LABEL_SKIP_IDENTICAL_IMAGES=dciu.skip-identical-images}"
 : "${LABEL_SKIP_LOCAL_IMAGES=dciu.skip-local-images}" "${LABEL_HTTP_TIMEOUT=dciu.http-timeout}"
+: "${LABEL_IMAGE_URL=dciu.image-url}"
 
 # the host's full name, else its short name (hostname -f fails on a host without a domain), else the kernel's node name
 if [ -z "$NOTIFY_SOURCE" ]; then NOTIFY_SOURCE="$(hostname -f 2> /dev/null)"; fi
@@ -1249,8 +1260,9 @@ check_update() {
 }
 
 # Read container cid with one docker inspect: sets name, img, image_id, running, the settings (container label,
-# else global config, else default; see _container_setting) and the Swarm/Compose labels. An invalid mode label is
-# left in label_error_mode, the other invalid labels in label_errors (label_error_count of them).
+# else global config, else default; see _container_setting), image_url (the dciu.image-url label: a URL, none or
+# empty) and the Swarm/Compose labels. An invalid mode label is left in label_error_mode, the other invalid labels in
+# label_errors (label_error_count of them).
 # Returns 1 when docker inspect fails, 2 when a value contains a line break (the output has one value per line).
 _read_container() {
   _rc_cid="$1"
@@ -1279,6 +1291,7 @@ _read_container() {
 {{join (split (index .Config.Labels \"$LABEL_SKIP_IDENTICAL_IMAGES\") \"\\n\") \" \"}}
 {{join (split (index .Config.Labels \"$LABEL_SKIP_LOCAL_IMAGES\") \"\\n\") \" \"}}
 {{join (split (index .Config.Labels \"$LABEL_HTTP_TIMEOUT\") \"\\n\") \" \"}}
+{{join (split (index .Config.Labels \"$LABEL_IMAGE_URL\") \"\\n\") \" \"}}
 dciu-inspect-end"
   _rc_out="$(docker container inspect --format "$_rc_format" "$_rc_cid" 2> /dev/null)" || return 1
 
@@ -1306,6 +1319,7 @@ dciu-inspect-end"
     IFS= read -r _rc_skip_identical
     IFS= read -r _rc_skip_local
     IFS= read -r _rc_http_timeout
+    IFS= read -r _rc_image_url
     IFS= read -r _rc_end
     # a line break in a value shifts every later line: nothing may follow the end marker
     if IFS= read -r _rc_more; then _rc_end=""; fi
@@ -1344,6 +1358,16 @@ EOF
   skip_local_images="$_sv"
   _rc_setting seconds HTTP_TIMEOUT "$LABEL_HTTP_TIMEOUT" "$_rc_http_timeout"
   http_timeout="$_sv"
+  # the notification button's link: a label only (a link belongs to one container), no global setting or default
+  image_url=""
+  _setting_value url "$_rc_image_url"
+  case "$?" in
+    0) image_url="$_sv" ;;
+    1)
+      label_errors="${label_errors:+$label_errors, }$LABEL_IMAGE_URL='$_sv' (must be $_sv_must)"
+      label_error_count=$((label_error_count + 1))
+      ;;
+  esac
 
   _debug "container" "$name ($_rc_cid)"
   _debug "image" "$img"
@@ -1356,6 +1380,7 @@ EOF
   _debug "skip_identical_images" "$skip_identical_images"
   _debug "skip_local_images" "$skip_local_images"
   _debug "http_timeout" "$http_timeout"
+  _debug "image_url" "$image_url"
 
   # the compose labels only matter (and are only checked) for a Compose container
   if [ -n "$compose_project" ]; then
@@ -1666,6 +1691,12 @@ process_container() {
   if _from_image_id; then
     IMAGE_REGISTRY_URL=""
   fi
+  # the dciu.image-url label: a link of its own, or none for no button
+  case "$image_url" in
+    "") ;;
+    none) IMAGE_REGISTRY_URL="" ;;
+    *) IMAGE_REGISTRY_URL="$image_url" ;;
+  esac
 
   # an invalid mode label: dciu can't tell whether the container may be touched at all
   if [ -n "$label_error_mode" ]; then

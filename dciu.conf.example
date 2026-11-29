@@ -95,6 +95,11 @@ LABEL_HTTP_TIMEOUT='dciu.http-timeout'
 # it there by name.
 # ghcr.io private repositories need GITHUB_TOKEN (read:packages scope)
 LABEL_PRIVATE_REPO='dciu.private-repo'
+# Label to set the link of a container's notification button: an http(s) URL, or 'none' for no button. Not set: a
+# link for the registries with a known web page (Docker Hub, ghcr.io, lscr.io, quay.io, mcr.microsoft.com, gcr.io,
+# pkg.dev, cgr.dev, public.ecr.aws, docker.elastic.co, registry.gitlab.com), no button for any other registry.
+# A label only (a link belongs to one container), no global setting
+LABEL_IMAGE_URL='dciu.image-url'
 
 # Notify modules, comma-separated: discord, telegram, smtp (scripts in notify/); their settings are at the end
 NOTIFY_MODULE='discord,telegram'

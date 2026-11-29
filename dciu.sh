@@ -356,6 +356,48 @@ _container_setting() {
   eval "_sv=\$DEFAULT_$2"
 }
 
+_show_help() {
+  cat << EOF
+dciu.sh $VER - Docker Container Image Updater
+$PROJECT
+
+Usage: dciu.sh [-h | --help | -v | --version]
+
+Without an option, dciu.sh checks every container for a newer image of its tag and, as the container's mode says,
+updates it (autoupdate), only reports it (monitor) or leaves it alone (none). The settings are read from dciu.conf
+next to dciu.sh (start from dciu.conf.example); README.md explains them.
+
+Options:
+  -h, --help     show this help and exit
+  -v, --version  show the version and exit
+EOF
+}
+
+_show_version() {
+  printf '%s\n' "dciu.sh $VER" "$PROJECT"
+}
+
+# The command line, read before the config is loaded (help and version work without a dciu.conf): no arguments = a
+# run. Anything else than one of the options is an error and nothing runs, so a typo can't start an update run.
+if [ "$#" -gt 0 ]; then
+  _cli_arg="$1"
+  case "$1" in
+    -h | --help | -v | --version)
+      if [ "$#" -eq 1 ]; then
+        case "$1" in
+          -h | --help) _show_help ;;
+          *) _show_version ;;
+        esac
+        exit 0
+      fi
+      # an option followed by anything: the first argument too many
+      _cli_arg="$2"
+      ;;
+  esac
+  _err "Unknown option '$_cli_arg'. Usage: dciu.sh [-h | --help | -v | --version]"
+  exit 1
+fi
+
 # Load configuration
 SCRIPT_DIR="$(dirname "$(realpath "$0")")"
 CONFIG_FILE="$SCRIPT_DIR/dciu.conf"

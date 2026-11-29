@@ -172,8 +172,13 @@ EOF
     # (regex character ranges like [a-z] can be locale-dependent; enumerate ASCII chars to avoid that)
     _ascii='] $`"'"[!#%&'()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ~^_abcdefghijklmnopqrstuvwxyz{|}~-"
     if printf "%s\n" "$_text" | grep -q -E "^.*[^$_ascii]"; then
-      # At least one non-ASCII char; convert entire thing to encoded word
-      printf "%s" "=?UTF-8?B?$(printf "%s" "$_text" | _base64)?="
+      # At least one non-ASCII char; convert entire thing to encoded word (as it is without a base64 encoder, like
+      # the body's 8bit fallback)
+      if _exists base64 || _exists openssl; then
+        printf "%s" "=?UTF-8?B?$(printf "%s" "$_text" | _base64)?="
+      else
+        printf "%s" "$_text"
+      fi
     else
       # Just printable ASCII, no conversion needed
       printf "%s" "$_text"
@@ -217,7 +222,8 @@ EOF
     printf "%s\n" "X-Mailer: $SMTP_X_MAILER"
     printf "\n"
     if [ "$_smtp_cte" = "base64" ]; then
-      printf "%s\n" "$SMTP_CONTENT" | awk '{ printf "%s\r\n", $0 }' | _base64 multiline
+      # one line from the encoder, then lines of 76 characters (BSD/macOS base64 doesn't wrap, openssl wraps at 64)
+      printf "%s\n" "$SMTP_CONTENT" | awk '{ printf "%s\r\n", $0 }' | _base64 | fold -w 76
     else
       printf "%s\n" "$SMTP_CONTENT"
     fi

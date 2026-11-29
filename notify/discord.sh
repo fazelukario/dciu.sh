@@ -116,7 +116,7 @@ EOF
   if [ "$status_code" = 400 ] && [ -n "$button_row" ]; then
     case "$response" in
       *components*)
-        _info "Discord refused the message with the button (link $IMAGE_REGISTRY_URL), sending the notification without the button"
+        _info "Discord refused the message (HTTP 400), sending it once more without its button (link $IMAGE_REGISTRY_URL)"
         _discord_post "" || return 1
         ;;
     esac

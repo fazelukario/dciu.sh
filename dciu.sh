@@ -4,7 +4,7 @@
 # https://github.com/fazelukario/dciu.sh
 # License: GNU General Public License v3.0, see LICENSE.md. Usage and configuration: README.md
 
-VER=2.5.1
+VER=2.6.0
 
 PROJECT_NAME="dciu.sh"
 
